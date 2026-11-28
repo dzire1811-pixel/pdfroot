@@ -3,7 +3,7 @@ on:
   push:
     branches: [fix/desktop-ojas-jpeg-export]
 permissions:
-  contents: write
+  contents: read
 jobs:
   windows-candidate:
     runs-on: windows-2022
@@ -55,7 +55,8 @@ jobs:
           $installDir = Join-Path $env:LOCALAPPDATA 'Programs/PDFRoot-Exact-KB-Test'
           $process = Start-Process $installer -ArgumentList '/S', "/D=$installDir" -Wait -PassThru
           if ($process.ExitCode -ne 0) { throw 'Installer failed' }
-          node .release/perspective-crop-overlay/windows-smoke.cjs (Join-Path $installDir 'PDFRoot Desktop Pro.exe') $appDir
+          node .release/portal-jpeg-overlay/prepare-windows-smoke.cjs
+          node .release/work/portal-windows-smoke.cjs (Join-Path $installDir 'PDFRoot Desktop Pro.exe') $appDir
           if ($LASTEXITCODE -ne 0) { throw 'Installed smoke tests failed' }
       - name: Verify crop UI in browser
         run: |

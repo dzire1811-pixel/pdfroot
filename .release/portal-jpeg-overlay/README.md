@@ -25,7 +25,12 @@ both recruitment shortcuts, byte ceilings, actual decoding, alpha flattening,
 metadata/COM removal, malformed output, and real Crop Copy/Replace saves. Browser
 checks exercise actual Chromium JPEG exports and the Crop UI. The Windows
 candidate workflow installs the resulting app and exercises existing shortcuts
-and the crop Worker. It does not publish a release or change the live website.
+and the crop Worker, then runs both GPSC/OJAS date-picker workflows through the
+installed application and checks the resulting JPGs. It does not publish a
+release or change the live website.
+
+Local validation: all 134 automated tests passed, along with both browser smoke
+suites (normal Crop/Free Transform and maximum-size JPG/PNG-alpha exports).
 
 The reported OJAS `Attack ID 20000008` is a security-rule block, not a diagnosis
 of invalid JPEG. Removing metadata alone did not resolve the supplied signature.
