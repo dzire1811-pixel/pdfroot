@@ -29,7 +29,7 @@ const extra = `  // Run both installed recruitment tools through their real date
     const originalPhoto = fs.readFileSync(photo);
     launch(slug, [photo]);
     await waitFor(slug + ' date picker', async () => evaluate(picker, "document.querySelector('#title').textContent === '" + label + " Photo Resize'"));
-    await evaluate(picker, "window.pdfrootDesktop.chooseImageSetting({type:'date',value:'2026-11-28'}); true");
+    await evaluate(picker, "setTimeout(() => window.pdfrootDesktop.chooseImageSetting({type:'date',value:'2026-11-28'}), 50); true");
     const output = path.join(scratch, 'first photo-' + label.toLowerCase() + '-photo-2026-11-28.jpg');
     await waitFor(slug + ' installed output', () => fs.existsSync(output));
     const bytes = fs.readFileSync(output);
@@ -43,4 +43,15 @@ const extra = `  // Run both installed recruitment tools through their real date
   console.log('Installed GPSC/OJAS shortcuts exported clean baseline JPGs within limits.');
 `;
 fs.mkdirSync(path.join(root, 'work'), {recursive:true});
-fs.writeFileSync(path.join(root, 'work/portal-windows-smoke.cjs'), old.replace(anchor, extra + anchor));
+let updated = old.replace(anchor, extra + anchor);
+// Activation navigates to the catalog, and Quit/choice actions destroy their
+// renderer. Return the CDP acknowledgement before invoking these UI actions;
+// verify the resulting license/process/output instead of racing navigation.
+const activation = "assert.equal((await invoke('activate', code)).ok, true);";
+const quit = "await invoke('quit');";
+if (!updated.includes(activation) || !updated.includes(quit)) throw new Error('Windows navigation-check anchors missing.');
+updated = updated.replace(activation,
+  "await evaluate(await mainPage(), 'setTimeout(() => window.pdfrootDesktop.activate(' + JSON.stringify(code) + '), 50); true');\n  await waitFor('verified activation', async () => (await invoke('licenseStatus')).ok);");
+updated = updated.replace(quit,
+  "await evaluate(await mainPage(), 'setTimeout(() => window.pdfrootDesktop.quit(), 50); true');");
+fs.writeFileSync(path.join(root, 'work/portal-windows-smoke.cjs'), updated);
