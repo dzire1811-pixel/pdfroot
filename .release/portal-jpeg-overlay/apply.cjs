@@ -4,7 +4,7 @@ const app = path.resolve(process.argv[2]);
 const manifest = JSON.parse(fs.readFileSync(path.join(app, 'package.json'), 'utf8'));
 if (manifest.version !== '0.7.0-beta.23') throw new Error('Portal JPG export requires assembled Beta 23 source.');
 function edit(file, before, after) {
-  const name = path.join(app, file), source = fs.readFileSync(name, 'utf8');
+  const name = path.join(app, file), source = fs.readFileSync(name, 'utf8').replace(/\r\n/g, '\n');
   if (!source.includes(before)) throw new Error(`Patch anchor missing: ${file}: ${String(before).slice(0, 70)}`);
   fs.writeFileSync(name, source.replace(before, after));
 }
@@ -31,7 +31,7 @@ edit('src/ui/crop-choice.html', '<script src="crop-choice.js"></script>', '<scri
 // Crop JPG is now a maximum-size export. Dedicated Exact KB and RRB tools
 // retain their existing explicit minimum/exact-size contracts.
 const crop = path.join(app, 'src/ui/crop-choice.js');
-let source = fs.readFileSync(crop, 'utf8');
+let source = fs.readFileSync(crop, 'utf8').replace(/\r\n/g, '\n');
 const start = source.indexOf('function padJpegToExactBytes(');
 const end = source.indexOf('function padWebpToExactBytes(', start);
 if (start < 0 || end < 0) throw new Error('Crop JPG padding anchors missing.');
@@ -54,7 +54,7 @@ edit('src/ui/crop-choice.js', 'saveCrop({ id: item.id, dataUrl })', 'saveCrop({ 
 // copy/batch UI test separate from the new real-JPEG integration tests.
 edit('src/crop-choice.test.cjs', '    Image: class {', '    PortalJpeg: { encodeCanvasJpeg: canvas => canvas.toDataURL("image/jpeg") },\n    Image: class {');
 const testPath = path.join(app, 'src/crop-choice.test.cjs');
-let tests = fs.readFileSync(testPath, 'utf8');
+let tests = fs.readFileSync(testPath, 'utf8').replace(/\r\n/g, '\n');
 const oldStart = tests.indexOf('  const tinyJpeg = Buffer.from(');
 const oldEnd = tests.indexOf('  assert.equal(getElement("#copy-image").disabled', oldStart);
 if (oldStart < 0 || oldEnd < 0) throw new Error('Legacy exact-JPG assertion anchors missing.');
