@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { createCanvas, loadImage } = require('@napi-rs/canvas');
 const { Jimp } = require('jimp');
-const { cleanJpeg } = require('./ui/portal-jpeg.js');
+const { cleanJpeg, jpegAtExactBytes } = require('./ui/portal-jpeg.js');
 const { encodePortalJpeg } = require('./portal-jpeg.cjs');
 const { processLocalAutoJob } = require('./local-auto.cjs');
 const { cropSource, replaceCroppedImage, saveCroppedCopy } = require('./crop-replace.cjs');
@@ -67,6 +67,43 @@ test('parser removes ICC and zero-filled exact-KB COM segments without changing 
   const padded = Buffer.concat([original.subarray(0, 2), app2, original.subarray(2, -2), comment, original.subarray(-2)]);
   assert.deepEqual(Buffer.from(cleanJpeg(padded)), original);
   await checkJpeg(Buffer.from(cleanJpeg(padded)), original.length, 597, 329);
+});
+
+test('Exact KB writes the requested bytes with valid COM segments and identical image pixels', async () => {
+  const original = Buffer.from(cleanJpeg(await fixture(140, 60).encode('jpeg', 90)));
+  const decoded = await Jimp.read(original);
+  for (const gap of [0, 4, 90, 65537, 65538, 65539, 65540, 100000]) {
+    const target = original.length + gap;
+    const output = Buffer.from(jpegAtExactBytes(original, target));
+    assert.equal(output.length, target);
+    markers(output); // Segment lengths must still land on the final EOI.
+    assert.deepEqual(Buffer.from(cleanJpeg(output)), original);
+    assert.deepEqual((await Jimp.read(output)).bitmap.data, decoded.bitmap.data);
+  }
+  for (const gap of [-1, 1, 2, 3]) assert.throws(() => jpegAtExactBytes(original, original.length + gap));
+  for (const invalid of [NaN, Infinity, 0, 1.5, 5000 * 1024 + 1]) assert.throws(() => jpegAtExactBytes(original, invalid));
+});
+
+test('Crop Exact KB remains exact after real Copy/Replace validation', async t => {
+  const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'pdfroot-exact-jpg-'));
+  t.after(() => fs.promises.rm(directory, {recursive:true,force:true}));
+  const original = Buffer.from(cleanJpeg(await fixture(140, 60).encode('jpeg', 90)));
+  const filename = path.join(directory, 'signature.jpg');
+  await fs.promises.writeFile(filename, original);
+  const version = await cropSource(filename);
+  const exactBytes = 14 * 1024;
+  const bytes = Buffer.from(jpegAtExactBytes(original, exactBytes));
+  const payload = {dataUrl:'data:image/jpeg;base64,' + bytes.toString('base64'), exactBytes};
+  await assert.rejects(saveCroppedCopy(filename, {...payload, maximumBytes:exactBytes}), /Invalid Exact/);
+  await assert.rejects(saveCroppedCopy(filename, {...payload, exactBytes:NaN}), /Exact KB/);
+  const copy = await saveCroppedCopy(filename, payload);
+  assert.equal((await fs.promises.stat(copy.outputPath)).size, exactBytes);
+  assert.deepEqual(await fs.promises.readFile(filename), original);
+  const replaced = await replaceCroppedImage(filename, payload, version);
+  assert.equal(replaced.bytes, exactBytes);
+  const saved = await fs.promises.readFile(filename);
+  assert.equal(saved.length, exactBytes);
+  assert.deepEqual(Buffer.from(cleanJpeg(saved)), original);
 });
 
 test('invalid, truncated, progressive and trailing-byte JPEG exports are rejected', async () => {

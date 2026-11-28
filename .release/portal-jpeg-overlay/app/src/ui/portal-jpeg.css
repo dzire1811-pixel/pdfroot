@@ -1,0 +1,8 @@
+.size-toolbar { flex-wrap: wrap; }
+.size-field.kb-mode { flex: 1 1 195px; min-width: 190px; max-width: 225px; }
+.size-field.kb-mode select {
+  width: 100%; height: 44px; border: 1px solid #dce3ed; border-radius: 9px;
+  padding: 17px 8px 4px; color: #24364e; background: #fff; font: inherit; font-size: 12px;
+}
+.size-field.kb-mode select:focus { outline: 2px solid #b91c1c; outline-offset: 1px; }
+.size-field.kb-mode select:disabled { color: #a1aaba; background: #f5f7fa; }

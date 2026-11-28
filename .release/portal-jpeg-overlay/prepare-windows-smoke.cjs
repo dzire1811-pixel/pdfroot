@@ -6,6 +6,21 @@ const anchor = '  // Changing Windows startup off';
 if (!old.includes(anchor)) throw new Error('Windows smoke anchor missing.');
 const extra = `  // Run both installed recruitment tools through their real date-picker IPC.
   const { cleanJpeg } = appRequire('./src/ui/portal-jpeg.js');
+  for (const mode of ['exact', 'maximum']) {
+    const cropWindow = await page('crop-choice.html');
+    launch('crop-image', [photo]);
+    await waitFor(mode + ' Crop ready', async () => evaluate(cropWindow, "document.querySelector('#filename').textContent === 'first photo.jpg' && !document.querySelector('#save').disabled"));
+    assert.equal(await evaluate(cropWindow, "document.querySelector('#kb-mode').value"), 'exact');
+    await evaluate(cropWindow, "document.querySelector('#kb-mode').value = '" + mode + "'; document.querySelector('#kb-mode').dispatchEvent(new Event('change')); document.querySelector('#target-kb').value = '14'; save()");
+    const bytes = fs.readFileSync(photo);
+    if (mode === 'exact') assert.equal(bytes.length, 14 * 1024);
+    else { assert.ok(bytes.length <= 14000); assert.deepEqual(Buffer.from(cleanJpeg(bytes)), bytes); }
+    const decoded = await Jimp.read(bytes);
+    assert.deepEqual([decoded.width, decoded.height], [48, 36]);
+    await evaluate(cropWindow, 'setTimeout(() => window.pdfrootDesktop.closeCrop(), 50); true');
+    await waitFor(mode + ' Crop replenished', async () => (await invoke('shortcutEngineStatus')).ready.includes('crop'));
+  }
+  console.log('Installed Crop Exact KB saves exactly 14 KB; portal Maximum KB saves a clean JPG within 14 KB.');
   for (const [slug, label, width, height, maximum] of [
     ['ojas-photo-resize', 'OJAS', 425, 591, 13999],
     ['gpsc-photo-resize', 'GPSC', 300, 400, 14999],

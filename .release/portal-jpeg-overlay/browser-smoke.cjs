@@ -34,7 +34,7 @@ let browser;
     window.pdfrootDesktop={
       onToolActivate(callback){window.addEventListener('load',()=>callback({}));},
       onCropItemsReplaced(callback){window.__replace=callback;},
-      cropItems:async()=>[{id:'jpg',name:'signature.jpg',kind:'original',saved:false},{id:'png',name:'transparent.png',kind:'original',saved:false}],
+      cropItems:async()=>[{id:'jpg',name:'signature.jpg',kind:'original',saved:false},{id:'max',name:'maximum.jpg',kind:'original',saved:false},{id:'png',name:'transparent.png',kind:'original',saved:false}],
       cropSource:async id=>({mime:id==='png'?'image/png':'image/jpeg',dataUrl:id==='png'?png:jpg}),
       saveCrop:async payload=>{window.__saves.push(payload);return {ok:true};},
       closeCrop(){},addCropImages:async()=>[],copyCropImage:async()=>({id:'copy',name:'signature.jpg',kind:'copy',saved:false}),
@@ -42,27 +42,40 @@ let browser;
   });
   await page.goto(`http://127.0.0.1:${server.address().port}/crop-choice.html`);
   await page.waitForFunction(()=>!document.querySelector('#save').disabled);
-  assert.equal(await page.locator('#kb-label').textContent(),'Maximum KB');
+  assert.equal(await page.locator('#kb-label').textContent(),'Exact KB');
   // Actual Crop renderer, including the Save IPC payload and a typed KB limit.
   await page.locator('#target-kb').fill('14');
   await page.click('#save');
   await page.waitForFunction(()=>window.__saves.length===1);
   const saved=await page.evaluate(()=>window.__saves[0]);
   const bytes=Buffer.from(saved.dataUrl.split(',')[1],'base64');
-  assert.ok(bytes.length<=14000);
-  assert.equal(saved.maximumBytes,14000);
-  assert.deepEqual(Buffer.from(cleanJpeg(bytes)),bytes,'Crop must emit a clean JPG before IPC');
+  assert.equal(bytes.length,14*1024);
+  assert.equal(saved.exactBytes,14*1024);
+  assert.equal(saved.maximumBytes,undefined);
   const decoded=await Jimp.read(bytes);
   assert.deepEqual([decoded.width,decoded.height],[597,329]);
+  // The same KB field has a distinct, explicitly selected portal maximum mode.
+  await page.waitForFunction(()=>document.querySelector('#filename').textContent==='maximum.jpg' && !document.querySelector('#save').disabled);
+  await page.locator('#kb-mode').selectOption('maximum');
+  assert.equal(await page.locator('#kb-label').textContent(),'Maximum KB');
+  await page.locator('#target-kb').fill('14');
+  await page.click('#save');
+  await page.waitForFunction(()=>window.__saves.length===2);
+  const maximum=await page.evaluate(()=>window.__saves[1]);
+  const maxBytes=Buffer.from(maximum.dataUrl.split(',')[1],'base64');
+  assert.ok(maxBytes.length<=14000);
+  assert.equal(maximum.maximumBytes,14000);
+  assert.equal(maximum.exactBytes,undefined);
+  assert.deepEqual(Buffer.from(cleanJpeg(maxBytes)),maxBytes,'Maximum mode must emit no padding before IPC');
   // PNG retains its format and alpha. No silent conversion to JPG.
   await page.waitForFunction(()=>document.querySelector('#filename').textContent==='transparent.png' && !document.querySelector('#save').disabled);
   await page.locator('#target-kb').fill('');
   await page.click('#save');
-  await page.waitForFunction(()=>window.__saves.length===2);
-  const png=await page.evaluate(()=>window.__saves[1]);
+  await page.waitForFunction(()=>window.__saves.length===3);
+  const png=await page.evaluate(()=>window.__saves[2]);
   assert.ok(png.dataUrl.startsWith('data:image/png;base64,'));
   const transparent=await Jimp.read(Buffer.from(png.dataUrl.split(',')[1],'base64'));
   assert.equal(transparent.getPixelColor(0,0)&255,0);
   assert.deepEqual(errors,[]);
-  console.log('PASS: real Chromium Crop JPG, maximum KB, clean markers, Save payload, dimensions, PNG alpha and multi-image workflow.');
+  console.log('PASS: real Chromium Crop Exact KB, portal Maximum KB, Save payloads, dimensions, PNG alpha and multi-image workflow.');
 })().catch(error=>{console.error(error);process.exitCode=1;}).finally(async()=>{await browser?.close();server.close();});

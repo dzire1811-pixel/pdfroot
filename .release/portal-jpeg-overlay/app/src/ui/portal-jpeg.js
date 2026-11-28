@@ -73,7 +73,31 @@
     return 'data:image/jpeg;base64,' + btoa(binary);
   }
 
-  function encodeCanvasJpeg(canvas, maximumBytes) {
+  function jpegAtExactBytes(input, targetBytes) {
+    if (!Number.isSafeInteger(targetBytes) || targetBytes <= 0 || targetBytes > 5000 * 1024) throw new Error('Enter an Exact KB value between 1 and 5000.');
+    const original = cleanJpeg(input);
+    const gap = targetBytes - original.length;
+    if (gap === 0) return original;
+    if (gap < 4) throw new Error('This JPG cannot fit exactly at that size. Try a slightly larger Exact KB value.');
+    const output = new Uint8Array(targetBytes);
+    const end = original.length - 2;
+    output.set(original.subarray(0, end));
+    let offset = end, remaining = gap;
+    while (remaining > 0) {
+      let segment = Math.min(65537, remaining);
+      const leftover = remaining - segment;
+      if (leftover > 0 && leftover < 4) segment -= 4 - leftover;
+      const length = segment - 2;
+      output.set([255, 254, length >> 8, length & 255], offset);
+      output.fill(32, offset + 4, offset + segment);
+      offset += segment;
+      remaining -= segment;
+    }
+    output.set([255, 217], offset);
+    return output;
+  }
+
+  function encodeCanvasJpeg(canvas, maximumBytes, exact = false) {
     if (maximumBytes !== undefined && (!Number.isSafeInteger(maximumBytes) || maximumBytes <= 0)) throw new Error('Enter a valid maximum KB.');
     // A fresh, white-backed sRGB canvas drops source metadata and handles alpha.
     const fresh = document.createElement('canvas');
@@ -85,19 +109,21 @@
     context.fillRect(0, 0, fresh.width, fresh.height);
     context.drawImage(canvas, 0, 0);
     const encode = quality => cleanJpeg(dataUrlBytes(fresh.toDataURL('image/jpeg', quality / 100)));
+    const fits = bytes => bytes.length <= maximumBytes && (!exact || maximumBytes - bytes.length === 0 || maximumBytes - bytes.length >= 4);
+    const finish = bytes => bytesDataUrl(exact && maximumBytes !== undefined ? jpegAtExactBytes(bytes, maximumBytes) : bytes);
     let best = encode(92);
-    if (maximumBytes === undefined || best.length <= maximumBytes) return bytesDataUrl(best);
+    if (maximumBytes === undefined || fits(best)) return finish(best);
     best = undefined;
     let low = 1, high = 91;
     while (low <= high) {
       const quality = Math.floor((low + high) / 2);
       const candidate = encode(quality);
-      if (candidate.length <= maximumBytes) { best = candidate; low = quality + 1; }
+      if (fits(candidate)) { best = candidate; low = quality + 1; }
       else high = quality - 1;
     }
     if (!best) throw new Error('The selected dimensions cannot fit this maximum KB. Reduce Width and Height or increase the limit.');
-    return bytesDataUrl(best);
+    return finish(best);
   }
 
-  return { cleanJpeg, encodeCanvasJpeg };
+  return { cleanJpeg, jpegAtExactBytes, encodeCanvasJpeg };
 });
