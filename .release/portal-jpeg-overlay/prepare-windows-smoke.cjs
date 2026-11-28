@@ -44,14 +44,12 @@ const extra = `  // Run both installed recruitment tools through their real date
 `;
 fs.mkdirSync(path.join(root, 'work'), {recursive:true});
 let updated = old.replace(anchor, extra + anchor);
-// Activation navigates to the catalog, and Quit/choice actions destroy their
-// renderer. Return the CDP acknowledgement before invoking these UI actions;
-// verify the resulting license/process/output instead of racing navigation.
+// Activation navigates to the catalog, and choice actions destroy their
+// renderer. Return the CDP acknowledgement before invoking these UI actions.
+// Quit already defers app.quit() in the main process: use its original IPC
+// acknowledgement, since timers in a hidden catalog renderer can be throttled.
 const activation = "assert.equal((await invoke('activate', code)).ok, true);";
-const quit = "await invoke('quit');";
-if (!updated.includes(activation) || !updated.includes(quit)) throw new Error('Windows navigation-check anchors missing.');
+if (!updated.includes(activation)) throw new Error('Windows navigation-check anchor missing.');
 updated = updated.replace(activation,
   "await evaluate(await mainPage(), 'setTimeout(() => window.pdfrootDesktop.activate(' + JSON.stringify(code) + '), 50); true');\n  await waitFor('verified activation', async () => (await invoke('licenseStatus')).ok);");
-updated = updated.replace(quit,
-  "await evaluate(await mainPage(), 'setTimeout(() => window.pdfrootDesktop.quit(), 50); true');");
 fs.writeFileSync(path.join(root, 'work/portal-windows-smoke.cjs'), updated);
