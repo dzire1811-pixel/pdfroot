@@ -3873,9 +3873,9 @@ export function CropImageTool() {
                 <span>Uploaded</span>
                 {selectedImages.length + results.length > 1 && (
                   <button type="button" onClick={pairUploadedForms}
-                    title="Keep each uploaded form and add its second copy if needed"
+                    title="Add one copy of each uploaded image. Images that already have a copy are skipped."
                     className="rounded border border-slate-300 bg-white px-2 py-1 font-semibold normal-case tracking-normal text-slate-700 hover:border-red-300">
-                    Make 2 per form
+                    Copy each image once
                   </button>
                 )}
                 {selectedImages.length > 1 && (
