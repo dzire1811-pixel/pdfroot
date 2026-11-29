@@ -907,6 +907,7 @@ export function CropImageTool() {
   const zipUrlRef = useRef<string | null>(null);
   const deviceSaveNoticeTimeoutRef = useRef<number | null>(null);
   const [stage, setStage] = useState<Stage>("upload");
+  const [copiesPerImage, setCopiesPerImageInput] = useState("1");
   const [selectedImages, setSelectedImages] = useState<SelectedImage[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [dragState, setDragState] = useState<DragState | null>(null);
@@ -1509,69 +1510,67 @@ export function CropImageTool() {
     return duplicates;
   }
 
-  function pairUploadedForms() {
-    // A finished photo still counts as the first occurrence of its source form.
-    const completed = undoHistory.map((entry) => entry.image);
-    const forms = [...completed, ...selectedImages];
-    const counts = new Map<string, number>();
-    for (const image of forms) counts.set(image.copyGroupId, (counts.get(image.copyGroupId) ?? 0) + 1);
-
-    const occupiedSources = new Set(forms.map((image) => image.file.name.toLocaleLowerCase()));
-    const occupiedOutputs = new Set(forms.map((image) => image.outputFileName.toLocaleLowerCase()));
-    const pending = new Set(selectedImages.map((image) => image.id));
-    const next: SelectedImage[] = [];
-    let copyIndex = forms.length;
-    for (const image of forms) {
-      if (pending.has(image.id)) next.push(image);
-      if (counts.get(image.copyGroupId) !== 1) continue;
-      const [copy] = makeCopies(image, 1, copyIndex++, occupiedSources, occupiedOutputs);
-      next.push({ ...copy, cropBox: null, cropModeEnabled: true });
-    }
-    if (next.length === selectedImages.length) return;
-    invalidateRedoHistory();
-    setError(null);
-    setDragState(null);
-    setPanState(null);
-    selectedImagesRef.current = next;
-    setSelectedImages(next);
-  }
-
-  function duplicateOriginalImage(sourceImage: SelectedImage, count: number) {
+  function setCopiesPerImage(count: number) {
     if (!Number.isSafeInteger(count) || count < 1) {
       setError("Enter a positive whole number of copies.");
       return;
     }
 
-    invalidateRedoHistory();
-    setError(null);
-    setEditingOutputId(null);
-    setOutputNameDraft("");
-    setDeviceSaveNotice(null);
-    if (deviceSaveNoticeTimeoutRef.current !== null) {
-      window.clearTimeout(deviceSaveNoticeTimeoutRef.current);
-      deviceSaveNoticeTimeoutRef.current = null;
+    const completed = undoHistory.map((entry) => entry.image);
+    const completedCounts = new Map<string, number>();
+    for (const image of completed) {
+      completedCounts.set(image.copyGroupId, (completedCounts.get(image.copyGroupId) ?? 0) + 1);
+    }
+    if (Array.from(completedCounts.values()).some((finished) => finished > count)) {
+      setError("A form already has more completed crops than this number. Undo those crops first or enter a higher number.");
+      return;
     }
 
-    const occupiedSources = new Set(selectedImages.map((image) => image.file.name.toLocaleLowerCase()));
-    const occupiedOutputs = new Set(selectedImages.map((image) => image.outputFileName.toLocaleLowerCase()));
-    const duplicates = makeCopies(sourceImage, count, selectedImages.length, occupiedSources, occupiedOutputs);
-
-    setSelectedImages((current) => {
-      const sourceIndex = current.findIndex((image) => image.id === sourceImage.id);
-      if (sourceIndex < 0) {
-        duplicates.forEach((duplicate) => URL.revokeObjectURL(duplicate.previewUrl));
-        return current;
+    const pendingGroups = new Map<string, SelectedImage[]>();
+    for (const image of selectedImages) {
+      const pending = pendingGroups.get(image.copyGroupId);
+      if (pending) pending.push(image);
+      else pendingGroups.set(image.copyGroupId, [image]);
+    }
+    const all = [...completed, ...selectedImages];
+    const sources = new Map<string, SelectedImage>();
+    // Grow completed-only groups from their originals, then retain the pending queue order.
+    for (const image of completed) {
+      if (!pendingGroups.has(image.copyGroupId)) sources.set(image.copyGroupId, image);
+    }
+    for (const group of pendingGroups.values()) sources.set(group[0].copyGroupId, group[0]);
+    for (const image of all) {
+      if (image.id === image.copyGroupId) sources.set(image.copyGroupId, image);
+    }
+    const occupiedSources = new Set(all.map((image) => image.file.name.toLocaleLowerCase()));
+    const occupiedOutputs = new Set(all.map((image) => image.outputFileName.toLocaleLowerCase()));
+    const next: SelectedImage[] = [];
+    const removed: SelectedImage[] = [];
+    let copyIndex = all.length;
+    for (const [groupId, source] of sources) {
+      const pending = pendingGroups.get(groupId) ?? [];
+      const needed = count - (completedCounts.get(groupId) ?? 0);
+      next.push(...pending.slice(0, needed));
+      removed.push(...pending.slice(needed));
+      const missing = needed - pending.length;
+      if (missing > 0) {
+        for (const copy of makeCopies(source, missing, copyIndex, occupiedSources, occupiedOutputs)) {
+          next.push({ ...copy, cropBox: null, cropModeEnabled: true });
+        }
+        copyIndex += missing;
       }
-      const copyGroupId = current[sourceIndex].copyGroupId;
-      let insertionIndex = sourceIndex + 1;
-      while (insertionIndex < current.length && current[insertionIndex].copyGroupId === copyGroupId) {
-        insertionIndex += 1;
-      }
-      return current.slice(0, insertionIndex).concat(duplicates, current.slice(insertionIndex));
-    });
+    }
+    setError(null);
+    if (!removed.length && next.length === selectedImages.length) return;
+    invalidateRedoHistory();
     setDragState(null);
     setPanState(null);
-    setActiveId(sourceImage.id);
+    setEditingOutputId(null);
+    for (const image of removed) URL.revokeObjectURL(image.previewUrl);
+    selectedImagesRef.current = next;
+    setSelectedImages(next);
+    if (!next.some((image) => image.id === activeId)) setActiveId(next[0]?.id ?? null);
+    if (!next.length) void moveToFinalDownload(resultsRef.current);
   }
 
   function renderCopyControl(image: SelectedImage, standalone = false) {
@@ -1583,30 +1582,29 @@ export function CropImageTool() {
         onSubmit={(event) => {
           event.preventDefault();
           event.stopPropagation();
-          const form = event.currentTarget;
-          const count = Number(new FormData(form).get("copies"));
-          duplicateOriginalImage(image, count);
-          form.reset();
+          setCopiesPerImage(Number(copiesPerImage));
         }}
       >
         <label className={`flex items-center gap-1 text-[0.65rem] font-medium leading-none text-slate-600 ${standalone ? "" : "absolute bottom-1 right-1.5"}`}>
           Copies
           <input
-            aria-label={`Number of copies for ${image.file.name}`}
+            aria-label="Total copies per uploaded image, including the original"
+            title="Total copies of each uploaded image, including the original"
             name="copies"
             type="number"
             inputMode="numeric"
             min={1}
             step={1}
-            defaultValue={1}
+            value={copiesPerImage}
+            onChange={(event) => setCopiesPerImageInput(event.target.value)}
             required
             className="h-5 w-8 appearance-none rounded border border-slate-200 bg-white px-1 text-center text-xs focus:border-[#FF2D2D] focus:outline-none [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
           />
         </label>
         <button
           type="submit"
-          aria-label={`Duplicate original image ${image.file.name}`}
-          title="Duplicate original image"
+          aria-label="Apply copy count to all uploaded images"
+          title="Apply this total to each uploaded image"
           className="grid h-7 w-7 shrink-0 place-items-center overflow-visible rounded-md text-slate-400 transition hover:bg-white hover:text-[#FF2D2D] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-200"
         >
           <Copy className="h-4 w-4" strokeWidth={2.1} aria-hidden="true" />
@@ -3871,13 +3869,6 @@ export function CropImageTool() {
               </div>
               <p className="mb-2 flex items-center justify-between gap-2 text-[0.65rem] font-semibold uppercase tracking-[0.12em] text-slate-400">
                 <span>Uploaded</span>
-                {selectedImages.length + results.length > 1 && (
-                  <button type="button" onClick={pairUploadedForms}
-                    title="Add one copy of each uploaded image. Images that already have a copy are skipped."
-                    className="rounded border border-slate-300 bg-white px-2 py-1 font-semibold normal-case tracking-normal text-slate-700 hover:border-red-300">
-                    Copy each image once
-                  </button>
-                )}
                 {selectedImages.length > 1 && (
                   <span className="whitespace-nowrap font-medium normal-case tracking-normal text-slate-500">
                     {results.length} of {results.length + selectedImages.length} completed
