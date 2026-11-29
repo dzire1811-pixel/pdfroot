@@ -676,137 +676,6 @@ function clampCropBoxToBounds(cropBox: CropBox, dimensions: { width: number; hei
   };
 }
 
-function cropBoxIsInsideTransformedImage(
-  cropBox: CropBox,
-  dimensions: { width: number; height: number },
-  rotation: number,
-  fineRotation: number,
-) {
-  const rotated = rotatedDimensions(dimensions, rotation);
-  const transformed = transformedDimensions(dimensions, rotation, fineRotation);
-  const radians = (-fineRotation * Math.PI) / 180;
-  const cosine = Math.cos(radians);
-  const sine = Math.sin(radians);
-  // Keep sampled pixels just inside the source. This small inset prevents
-  // antialiasing at a rotated edge from introducing transparent/dark corners.
-  const edgeInset = Math.abs(fineRotation) > 1e-6
-    ? Math.min(0.75, rotated.width / 4, rotated.height / 4)
-    : 0;
-  const corners = [
-    { x: cropBox.x, y: cropBox.y },
-    { x: cropBox.x + cropBox.width, y: cropBox.y },
-    { x: cropBox.x + cropBox.width, y: cropBox.y + cropBox.height },
-    { x: cropBox.x, y: cropBox.y + cropBox.height },
-  ];
-
-  return corners.every((corner) => {
-    const centeredX = corner.x - transformed.width / 2;
-    const centeredY = corner.y - transformed.height / 2;
-    const sourceX = rotated.width / 2 + centeredX * cosine - centeredY * sine;
-    const sourceY = rotated.height / 2 + centeredX * sine + centeredY * cosine;
-    return sourceX >= edgeInset - 1e-6
-      && sourceX <= rotated.width - edgeInset + 1e-6
-      && sourceY >= edgeInset - 1e-6
-      && sourceY <= rotated.height - edgeInset + 1e-6;
-  });
-}
-
-function clampPointToTransformedImage(
-  point: { x: number; y: number },
-  dimensions: { width: number; height: number },
-  rotation: number,
-  fineRotation: number,
-) {
-  const rotated = rotatedDimensions(dimensions, rotation);
-  const transformed = transformedDimensions(dimensions, rotation, fineRotation);
-  const sourcePoint = inverseTransformPoint(point, rotated, transformed, fineRotation, false, false);
-  const edgeInset = Math.abs(fineRotation) > 1e-6
-    ? Math.min(0.75, rotated.width / 4, rotated.height / 4)
-    : 0;
-  return transformRotatedPoint(
-    {
-      x: clamp(sourcePoint.x, edgeInset, rotated.width - edgeInset),
-      y: clamp(sourcePoint.y, edgeInset, rotated.height - edgeInset),
-    },
-    rotated,
-    transformed,
-    fineRotation,
-    false,
-    false,
-  );
-}
-
-function fitCropBoxInsideTransformedImage(
-  cropBox: CropBox,
-  dimensions: { width: number; height: number },
-  rotation: number,
-  fineRotation: number,
-) {
-  const transformed = transformedDimensions(dimensions, rotation, fineRotation);
-  const bounded = clampCropBoxToBounds(cropBox, transformed);
-  if (cropBoxIsInsideTransformedImage(bounded, dimensions, rotation, fineRotation)) return bounded;
-
-  const center = clampPointToTransformedImage(
-    { x: bounded.x + bounded.width / 2, y: bounded.y + bounded.height / 2 },
-    dimensions,
-    rotation,
-    fineRotation,
-  );
-  let low = 0;
-  let high = 1;
-  let fitted: CropBox = { x: center.x, y: center.y, width: 0, height: 0 };
-
-  for (let iteration = 0; iteration < 32; iteration += 1) {
-    const scale = (low + high) / 2;
-    const candidate = {
-      x: center.x - (bounded.width * scale) / 2,
-      y: center.y - (bounded.height * scale) / 2,
-      width: bounded.width * scale,
-      height: bounded.height * scale,
-    };
-    if (cropBoxIsInsideTransformedImage(candidate, dimensions, rotation, fineRotation)) {
-      low = scale;
-      fitted = candidate;
-    } else {
-      high = scale;
-    }
-  }
-  return fitted;
-}
-
-function constrainCropBoxFromValidStart(
-  cropBox: CropBox,
-  startBox: CropBox,
-  dimensions: { width: number; height: number },
-  rotation: number,
-  fineRotation: number,
-) {
-  const transformed = transformedDimensions(dimensions, rotation, fineRotation);
-  const candidate = clampCropBoxToBounds(cropBox, transformed);
-  if (cropBoxIsInsideTransformedImage(candidate, dimensions, rotation, fineRotation)) return candidate;
-  const validStart = fitCropBoxInsideTransformedImage(startBox, dimensions, rotation, fineRotation);
-  let low = 0;
-  let high = 1;
-  let constrained = validStart;
-
-  for (let iteration = 0; iteration < 32; iteration += 1) {
-    const amount = (low + high) / 2;
-    const interpolated = {
-      x: validStart.x + (candidate.x - validStart.x) * amount,
-      y: validStart.y + (candidate.y - validStart.y) * amount,
-      width: validStart.width + (candidate.width - validStart.width) * amount,
-      height: validStart.height + (candidate.height - validStart.height) * amount,
-    };
-    if (cropBoxIsInsideTransformedImage(interpolated, dimensions, rotation, fineRotation)) {
-      low = amount;
-      constrained = interpolated;
-    } else {
-      high = amount;
-    }
-  }
-  return constrained;
-}
-
 function remapCropBoxForImageTransform(
   cropBox: CropBox | null,
   dimensions: { width: number; height: number },
@@ -818,19 +687,14 @@ function remapCropBoxForImageTransform(
   if (!cropBox) return null;
   const previous = transformedDimensions(dimensions, previousRotation, previousFineRotation);
   const next = transformedDimensions(dimensions, nextRotation, nextFineRotation);
-  // Rotation happens beneath the overlay. Preserve the selection's screen-axis
-  // size and its offset from the image center, then only shrink it if a rotated
-  // source edge would otherwise enter the crop.
-  return fitCropBoxInsideTransformedImage(
+  return clampCropBoxToBounds(
     {
       x: cropBox.x + (next.width - previous.width) / 2,
       y: cropBox.y + (next.height - previous.height) / 2,
       width: cropBox.width,
       height: cropBox.height,
     },
-    dimensions,
-    nextRotation,
-    nextFineRotation,
+    next,
   );
 }
 
@@ -918,7 +782,7 @@ async function cropOneImage(
     image.flipVertical,
     mimeType,
   );
-  const safeCropBox = fitCropBoxInsideTransformedImage(cropBox, image.dimensions, image.rotation, image.fineRotation);
+  const safeCropBox = clampCropBoxToBounds(cropBox, transformedSource);
   // Snap only at the final backing-canvas boundary. The overlay remains
   // sub-pixel smooth, while export avoids a second resampling pass that can
   // blur transparency and make the saved pixels differ from the source.
@@ -1084,9 +948,9 @@ export function CropImageTool() {
   const [autoAdjustingId, setAutoAdjustingId] = useState<string | null>(null);
 
   const activeImage = selectedImages.find((image) => image.id === activeId) ?? selectedImages[0];
-  const activePreviewDimensions = activeImage ? transformedDimensions(activeImage.dimensions, activeImage.rotation, activeImage.fineRotation) : null;
+  const activePreviewDimensions = activeImage ? rotatedDimensions(activeImage.dimensions, activeImage.rotation) : null;
   const activePreviewAspect = activePreviewDimensions ? activePreviewDimensions.width / activePreviewDimensions.height : 1;
-  const activePanAvailable = Boolean(activeImage && activeImage.zoom > 1 && (!activeImage.cropModeEnabled || activeImage.cropBox));
+  const activePanAvailable = Boolean(activeImage && activeImage.zoom > 1 && !activeImage.cropModeEnabled);
   activeIdRef.current = activeId;
 
   const setCropFrameNode = useCallback((node: HTMLDivElement | null) => {
@@ -1606,6 +1470,72 @@ export function CropImageTool() {
     return uniqueName;
   }
 
+  function makeCopies(sourceImage: SelectedImage, count: number, startIndex: number, occupiedSources: Set<string>, occupiedOutputs: Set<string>) {
+    const sourceName = sourceImage.file.name;
+    const extension = sourceName.match(/(\.[^.]+)$/)?.[1] ?? "";
+    const stem = extension ? sourceName.slice(0, -extension.length) : sourceName;
+    const duplicates: SelectedImage[] = [];
+    let copyNumber = 1;
+
+    for (let index = 0; index < count; index += 1) {
+      let copyName: string;
+      do {
+        const suffix = copyNumber === 1 ? "" : `-${copyNumber}`;
+        copyName = `${stem}-copy${suffix}${extension}`;
+        copyNumber += 1;
+      } while (occupiedSources.has(copyName.toLocaleLowerCase()));
+
+      occupiedSources.add(copyName.toLocaleLowerCase());
+      const id = createImageId("copy");
+      const file = new File([sourceImage.file], copyName, {
+        type: sourceImage.file.type,
+        lastModified: sourceImage.file.lastModified,
+      });
+      const outputIndex = startIndex + index;
+      const outputFileName = uniqueOutputFileName(defaultOutputFileName(file, outputIndex, outputIndex + 1), occupiedOutputs);
+      occupiedOutputs.add(outputFileName.toLocaleLowerCase());
+      duplicates.push({
+        ...sourceImage,
+        id,
+        file,
+        outputFileName,
+        previewUrl: URL.createObjectURL(file),
+        dimensions: { ...sourceImage.dimensions },
+        cropBox: sourceImage.cropBox ? { ...sourceImage.cropBox } : null,
+        adjustments: { ...sourceImage.adjustments },
+      });
+    }
+
+    return duplicates;
+  }
+
+  function pairUploadedForms() {
+    // A finished photo still counts as the first occurrence of its source form.
+    const completed = undoHistory.map((entry) => entry.image);
+    const forms = [...completed, ...selectedImages];
+    const counts = new Map<string, number>();
+    for (const image of forms) counts.set(image.copyGroupId, (counts.get(image.copyGroupId) ?? 0) + 1);
+
+    const occupiedSources = new Set(forms.map((image) => image.file.name.toLocaleLowerCase()));
+    const occupiedOutputs = new Set(forms.map((image) => image.outputFileName.toLocaleLowerCase()));
+    const pending = new Set(selectedImages.map((image) => image.id));
+    const next: SelectedImage[] = [];
+    let copyIndex = forms.length;
+    for (const image of forms) {
+      if (pending.has(image.id)) next.push(image);
+      if (counts.get(image.copyGroupId) !== 1) continue;
+      const [copy] = makeCopies(image, 1, copyIndex++, occupiedSources, occupiedOutputs);
+      next.push({ ...copy, cropBox: null, cropModeEnabled: true });
+    }
+    if (next.length === selectedImages.length) return;
+    invalidateRedoHistory();
+    setError(null);
+    setDragState(null);
+    setPanState(null);
+    selectedImagesRef.current = next;
+    setSelectedImages(next);
+  }
+
   function duplicateOriginalImage(sourceImage: SelectedImage, count: number) {
     if (!Number.isSafeInteger(count) || count < 1) {
       setError("Enter a positive whole number of copies.");
@@ -1622,41 +1552,9 @@ export function CropImageTool() {
       deviceSaveNoticeTimeoutRef.current = null;
     }
 
-    const sourceName = sourceImage.file.name;
-    const extension = sourceName.match(/(\.[^.]+)$/)?.[1] ?? "";
-    const stem = extension ? sourceName.slice(0, -extension.length) : sourceName;
     const occupiedSources = new Set(selectedImages.map((image) => image.file.name.toLocaleLowerCase()));
     const occupiedOutputs = new Set(selectedImages.map((image) => image.outputFileName.toLocaleLowerCase()));
-    const duplicates: SelectedImage[] = [];
-    let copyNumber = 1;
-
-    for (let index = 0; index < count; index += 1) {
-      let copyName: string;
-      do {
-        const suffix = copyNumber === 1 ? "" : `-${copyNumber}`;
-        copyName = `${stem}-copy${suffix}${extension}`;
-        copyNumber += 1;
-      } while (occupiedSources.has(copyName.toLocaleLowerCase()));
-
-      const id = createImageId("copy");
-      const file = new File([sourceImage.file], copyName, {
-        type: sourceImage.file.type,
-        lastModified: sourceImage.file.lastModified,
-      });
-      const outputIndex = selectedImages.length + index;
-      const outputFileName = uniqueOutputFileName(defaultOutputFileName(file, outputIndex, outputIndex + 1), occupiedOutputs);
-      occupiedOutputs.add(outputFileName.toLocaleLowerCase());
-      duplicates.push({
-        ...sourceImage,
-        id,
-        file,
-        outputFileName,
-        previewUrl: URL.createObjectURL(file),
-        dimensions: { ...sourceImage.dimensions },
-        cropBox: sourceImage.cropBox ? { ...sourceImage.cropBox } : null,
-        adjustments: { ...sourceImage.adjustments },
-      });
-    }
+    const duplicates = makeCopies(sourceImage, count, selectedImages.length, occupiedSources, occupiedOutputs);
 
     setSelectedImages((current) => {
       const sourceIndex = current.findIndex((image) => image.id === sourceImage.id);
@@ -1784,7 +1682,7 @@ export function CropImageTool() {
           ? {
               ...image,
               cropBox: cropBox
-                ? fitCropBoxInsideTransformedImage(cropBox, image.dimensions, image.rotation, image.fineRotation)
+                ? clampCropBoxToBounds(cropBox, transformedDimensions(image.dimensions, image.rotation, image.fineRotation))
                 : null,
             }
           : image,
@@ -1801,6 +1699,7 @@ export function CropImageTool() {
           ? {
               ...image,
               cropModeEnabled: true,
+              cropBox: null,
             }
           : image,
       ),
@@ -1821,11 +1720,11 @@ export function CropImageTool() {
     };
   }
 
-  function clampPan(x: number, y: number, zoom: number) {
+  function clampPan(x: number, y: number, zoom: number, startX = 0, startY = 0) {
     const limits = panLimits(zoom);
     return {
-      x: clamp(x, -limits.x, limits.x),
-      y: clamp(y, -limits.y, limits.y),
+      x: clamp(x, Math.min(-limits.x, startX), Math.max(limits.x, startX)),
+      y: clamp(y, Math.min(-limits.y, startY), Math.max(limits.y, startY)),
     };
   }
 
@@ -1869,6 +1768,29 @@ export function CropImageTool() {
     }));
   }
 
+  function anchoredTransform(image: SelectedImage, fineRotation: number, flipHorizontal: boolean, flipVertical: boolean) {
+    const frame = cropFrameRef.current;
+    if (!frame?.clientWidth || !frame.clientHeight) return { ...image, fineRotation, flipHorizontal, flipVertical };
+    const before = previewImageMetrics(frame.clientWidth, frame.clientHeight, image.dimensions, image.rotation, image.fineRotation);
+    const after = previewImageMetrics(frame.clientWidth, frame.clientHeight, image.dimensions, image.rotation, fineRotation);
+    const oldScale = before.scale * image.zoom;
+    const newScale = after.scale * image.zoom;
+    const box = image.cropBox;
+    const focus = box
+      ? { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+      : { x: before.transformed.width / 2 - image.panX / oldScale, y: before.transformed.height / 2 - image.panY / oldScale };
+    const source = inverseTransformPoint(focus, before.rotated, before.transformed, image.fineRotation, image.flipHorizontal, image.flipVertical);
+    const target = transformRotatedPoint(source, after.rotated, after.transformed, fineRotation, flipHorizontal, flipVertical);
+    const panX = image.zoom > 1 ? image.panX + (focus.x - before.transformed.width / 2) * oldScale - (target.x - after.transformed.width / 2) * newScale : 0;
+    const panY = image.zoom > 1 ? image.panY + (focus.y - before.transformed.height / 2) * oldScale - (target.y - after.transformed.height / 2) * newScale : 0;
+    const width = box ? box.width * oldScale / newScale : 0;
+    const height = box ? box.height * oldScale / newScale : 0;
+    return {
+      ...image, fineRotation, flipHorizontal, flipVertical, panX, panY,
+      cropBox: box ? clampCropBoxToBounds({ x: target.x - width / 2, y: target.y - height / 2, width, height }, after.transformed) : null,
+    };
+  }
+
   function updateFineRotation(value: number) {
     if (!activeImage) return;
     invalidateRedoHistory();
@@ -1878,20 +1800,7 @@ export function CropImageTool() {
     setPanState(null);
     setSelectedImages((current) => current.map((image) => {
       if (image.id !== activeImage.id) return image;
-      return {
-        ...image,
-        fineRotation,
-        cropBox: remapCropBoxForImageTransform(
-          image.cropBox,
-          image.dimensions,
-          image.rotation,
-          image.fineRotation,
-          image.rotation,
-          fineRotation,
-        ),
-        panX: 0,
-        panY: 0,
-      };
+      return anchoredTransform(image, fineRotation, image.flipHorizontal, image.flipVertical);
     }));
   }
 
@@ -1903,9 +1812,9 @@ export function CropImageTool() {
     setPanState(null);
     setSelectedImages((current) => current.map((image) => {
       if (image.id !== activeImage.id) return image;
-      return axis === "horizontal"
-        ? { ...image, flipHorizontal: !image.flipHorizontal, panX: 0, panY: 0 }
-        : { ...image, flipVertical: !image.flipVertical, panX: 0, panY: 0 };
+      return anchoredTransform(image, image.fineRotation,
+        axis === "horizontal" ? !image.flipHorizontal : image.flipHorizontal,
+        axis === "vertical" ? !image.flipVertical : image.flipVertical);
     }));
   }
 
@@ -2237,7 +2146,7 @@ export function CropImageTool() {
     void handleFiles(event.dataTransfer.files, { append: selectedImages.length > 0 });
   }
 
-  function pointFromEvent(event: { clientX: number; clientY: number }, keepInsideImage = false) {
+  function pointFromEvent(event: { clientX: number; clientY: number }) {
     const frame = cropFrameRef.current;
     if (!frame || !activeImage) return { x: 0, y: 0 };
     const rect = frame.getBoundingClientRect();
@@ -2254,9 +2163,7 @@ export function CropImageTool() {
       x: clamp(transformedPoint.x, 0, metrics.transformed.width),
       y: clamp(transformedPoint.y, 0, metrics.transformed.height),
     };
-    return keepInsideImage
-      ? clampPointToTransformedImage(boundedPoint, activeImage.dimensions, activeImage.rotation, activeImage.fineRotation)
-      : boundedPoint;
+    return boundedPoint;
   }
 
   function captureCropPointer(event: PointerEvent<HTMLDivElement>) {
@@ -2301,12 +2208,14 @@ export function CropImageTool() {
 
   function onPreviewPointerDown(event: PointerEvent<HTMLDivElement>) {
     if (!activeImage) return;
-    const shouldDrawCrop = activeImage.cropModeEnabled && !activeImage.cropBox;
-    if (!shouldDrawCrop && beginPan(event)) return;
-    if (!activeImage.cropModeEnabled) return;
+    if (!activeImage.cropModeEnabled || event.button === 1 || event.altKey) {
+      beginPan(event);
+      return;
+    }
+    if (event.button !== 0) return;
     event.preventDefault();
     captureCropPointer(event);
-    const point = pointFromEvent(event, true);
+    const point = pointFromEvent(event);
     const nextCropBox = { x: point.x, y: point.y, width: 0, height: 0 };
     updateActiveCropBox(nextCropBox);
     setDragState({ mode: "draw", startX: point.x, startY: point.y, startBox: nextCropBox });
@@ -2338,6 +2247,8 @@ export function CropImageTool() {
         panState.startX + event.clientX - panState.startClientX,
         panState.startY + event.clientY - panState.startClientY,
         activeImage.zoom,
+        panState.startX,
+        panState.startY,
       );
       setSelectedImages((current) => current.map((image) => (image.id === activeImage.id ? { ...image, panX: pan.x, panY: pan.y } : image)));
       return;
@@ -2348,23 +2259,13 @@ export function CropImageTool() {
     const deltaY = point.y - dragState.startY;
     const dimensions = transformedDimensions(activeImage.dimensions, activeImage.rotation, activeImage.fineRotation);
 
-    const updateDraggedCropBox = (cropBox: CropBox) => {
-      updateActiveCropBox(constrainCropBoxFromValidStart(
-        cropBox,
-        dragState.startBox,
-        activeImage.dimensions,
-        activeImage.rotation,
-        activeImage.fineRotation,
-      ));
-    };
-
     if (dragState.mode === "move") {
       const nextCropBox = {
         ...dragState.startBox,
         x: clamp(dragState.startBox.x + deltaX, 0, dimensions.width - dragState.startBox.width),
         y: clamp(dragState.startBox.y + deltaY, 0, dimensions.height - dragState.startBox.height),
       };
-      updateDraggedCropBox(nextCropBox);
+      updateActiveCropBox(nextCropBox);
       return;
     }
 
@@ -2373,7 +2274,7 @@ export function CropImageTool() {
       const top = Math.min(dragState.startY, point.y);
       const right = Math.max(dragState.startX, point.x);
       const bottom = Math.max(dragState.startY, point.y);
-      updateDraggedCropBox({
+      updateActiveCropBox({
         x: left,
         y: top,
         width: right - left,
@@ -2428,7 +2329,7 @@ export function CropImageTool() {
       left = clamp(start.x + deltaX, 0, startRight - minWidth);
     }
 
-    updateDraggedCropBox({
+    updateActiveCropBox({
       x: left,
       y: top,
       width: right - left,
@@ -2454,7 +2355,17 @@ export function CropImageTool() {
       event.currentTarget.releasePointerCapture(event.pointerId);
     }
     setPanState(null);
-    stopCropDrag();
+    if (event?.type === "pointerup" && dragState && activeImage) {
+      const end = pointFromEvent(event);
+      if (dragState.mode === "draw" && (Math.abs(end.x - dragState.startX) < 0.5 || Math.abs(end.y - dragState.startY) < 0.5)) {
+        updateActiveCropBox(null);
+      } else {
+        applyPreviewPointerMove(event);
+      }
+      setDragState(null);
+    } else {
+      stopCropDrag();
+    }
   }
 
   async function cropActiveImage() {
@@ -2745,28 +2656,19 @@ export function CropImageTool() {
     const frame = cropFrameRef.current;
     if (!frame) return;
 
-    const clampCurrentPan = () => {
+    const measureFrame = () => {
       const frameSize = { width: frame.clientWidth, height: frame.clientHeight };
       setPreviewFrameSize((current) =>
         current.width === frameSize.width && current.height === frameSize.height ? current : frameSize,
       );
-      setSelectedImages((current) =>
-        current.map((image) => {
-          if (image.id !== activeId) return image;
-          const limits = image.zoom <= 1
-            ? { x: 0, y: 0 }
-            : { x: (frame.clientWidth * (image.zoom - 1)) / 2, y: (frame.clientHeight * (image.zoom - 1)) / 2 };
-          const pan = { x: clamp(image.panX, -limits.x, limits.x), y: clamp(image.panY, -limits.y, limits.y) };
-          return pan.x === image.panX && pan.y === image.panY ? image : { ...image, panX: pan.x, panY: pan.y };
-        }),
-      );
+
     };
 
-    const observer = new ResizeObserver(clampCurrentPan);
+    const observer = new ResizeObserver(measureFrame);
     observer.observe(frame);
-    clampCurrentPan();
+    measureFrame();
     return () => observer.disconnect();
-  }, [activeId, activeImage?.fineRotation, activeImage?.rotation, activeImage?.zoom, stage]);
+  }, [activeId, stage]);
 
   useEffect(() => {
     if (stage !== "success" || !results.length) return;
@@ -3808,7 +3710,7 @@ export function CropImageTool() {
           data-crop-image-pan-surface="true"
           data-crop-image-layer="true"
           data-pan-active={panState ? "true" : "false"}
-          className={`absolute inset-0 select-none ${panState ? "" : "transition-transform duration-100 ease-out"}`}
+          className="absolute inset-0 select-none"
           style={{ transform: `translate(${activeImage.panX}px, ${activeImage.panY}px) scale(${activeImage.zoom})`, transformOrigin: "center" }}
         >
           <img
@@ -3956,7 +3858,7 @@ export function CropImageTool() {
           {selectedImages.length > 0 && (
             <aside
               data-crop-image-thumbnail-list="true"
-              className={`min-w-0 rounded-xl border border-slate-200 bg-white p-2 shadow-sm lg:self-start lg:flex-col lg:overflow-visible ${selectedImages.length === 1 ? "hidden lg:flex" : ""}`}
+              className={`min-w-0 rounded-xl border border-slate-200 bg-white p-2 shadow-sm lg:self-start lg:flex-col lg:overflow-visible ${selectedImages.length + results.length === 1 ? "hidden lg:flex" : ""}`}
             >
               <div data-crop-image-side-heading="true" className="hidden lg:block">
                 <span data-crop-image-tools-badge="true" className="inline-flex h-[1.875rem] w-fit items-center gap-2 rounded-full border border-slate-200 bg-white px-3.5 text-[0.8125rem] font-medium leading-none text-slate-700 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
@@ -3969,6 +3871,13 @@ export function CropImageTool() {
               </div>
               <p className="mb-2 flex items-center justify-between gap-2 text-[0.65rem] font-semibold uppercase tracking-[0.12em] text-slate-400">
                 <span>Uploaded</span>
+                {selectedImages.length + results.length > 1 && (
+                  <button type="button" onClick={pairUploadedForms}
+                    title="Keep each uploaded form and add its second copy if needed"
+                    className="rounded border border-slate-300 bg-white px-2 py-1 font-semibold normal-case tracking-normal text-slate-700 hover:border-red-300">
+                    Make 2 per form
+                  </button>
+                )}
                 {selectedImages.length > 1 && (
                   <span className="whitespace-nowrap font-medium normal-case tracking-normal text-slate-500">
                     {results.length} of {results.length + selectedImages.length} completed
